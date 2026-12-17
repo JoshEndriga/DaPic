@@ -114,9 +114,11 @@ export default function DaPicHome() {
       if (response.ok) {
         setViewResult(data.url);
       } else {
+        console.error("[DaPic] Search failed:", response.status, data);
         setViewMessage(data.error || "No photo found.");
       }
     } catch (err) {
+      console.error("[DaPic] Search network error:", err);
       setViewMessage("Error connecting to server.");
     } finally {
       setIsSearching(false);
@@ -129,6 +131,7 @@ export default function DaPicHome() {
       const digitsOnly = text.replace(/\D/g, "").slice(0, 6);
       if (digitsOnly) setSearchCode(digitsOnly);
     } catch (err) {
+      console.error("[DaPic] Clipboard error:", err);
       setViewMessage("Clipboard access denied.");
     }
   };
@@ -180,9 +183,11 @@ export default function DaPicHome() {
         setCountdown(5);
       } else {
         const errData = await saveRes.json().catch(() => ({}));
+        console.error("[DaPic] Save pic failed:", saveRes.status, errData);
         setUploadMessage(errData.error || `Save failed (${saveRes.status})`);
       }
     } catch (err) {
+      console.error("[DaPic] Upload error:", err);
       setUploadMessage(err instanceof Error ? err.message : "Upload failed. Try again.");
     } finally {
       setIsUploading(false);
