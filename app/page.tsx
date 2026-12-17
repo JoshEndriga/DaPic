@@ -1,6 +1,35 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { upload } from "@vercel/blob/client";
+
+const MAX_ORIGINAL_BYTES = 30 * 1024 * 1024; // 30 MB
+
+async function compressOnlyIfOverLimit(file: File): Promise<File> {
+  if (file.size <= MAX_ORIGINAL_BYTES) return file;
+
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  let { width, height } = bitmap;
+  const maxDim = 4096;
+  if (width > maxDim || height > maxDim) {
+    const scale = Math.min(maxDim / width, maxDim / height);
+    width = Math.round(width * scale);
+    height = Math.round(height * scale);
+  }
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return file;
+  ctx.drawImage(bitmap, 0, 0, width, height);
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), "image/jpeg", 0.9)
+  );
+  if (!blob) return file;
+  const safeName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+  return new File([blob], safeName, { type: "image/jpeg" });
+}
 
 export default function DaPicHome() {
   const [activeTab, setActiveTab] = useState<"view" | "upload">("view");
@@ -125,27 +154,36 @@ export default function DaPicHome() {
     setUploadMessage("");
 
     try {
-      const response = await fetch(
-        `/api/upload?filename=${uploadImage.name}&code=${generatedCode}`,
-        {
-          method: "POST",
-          body: uploadImage,
-        }
-      );
+      // Keep 100% original image unless it exceeds 30 MB
+      const fileToUpload = await compressOnlyIfOverLimit(uploadImage);
+      const safeName = fileToUpload.name.replace(/[^a-zA-Z0-9._-]/g, "_");
 
-      if (response.ok) {
+      const blob = await upload(safeName, fileToUpload, {
+        access: "public",
+        handleUploadUrl: "/api/upload",
+        multipart: fileToUpload.size > 5 * 1024 * 1024,
+      });
+
+      const saveRes = await fetch("/api/save-pic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: generatedCode, url: blob.url }),
+      });
+
+      if (saveRes.ok) {
         // --- SAVE TO LOCAL HISTORY ---
         const newEntry = { code: generatedCode, timestamp: Date.now() };
         const existing = JSON.parse(localStorage.getItem("daPicHistory") || "[]");
         localStorage.setItem("daPicHistory", JSON.stringify([newEntry, ...existing].slice(0, 10)));
-        
+
         setIsSuccess(true);
         setCountdown(5);
       } else {
-        setUploadMessage("Upload failed. Try again.");
+        const errData = await saveRes.json().catch(() => ({}));
+        setUploadMessage(errData.error || `Save failed (${saveRes.status})`);
       }
     } catch (err) {
-      setUploadMessage("Network error occurred.");
+      setUploadMessage(err instanceof Error ? err.message : "Upload failed. Try again.");
     } finally {
       setIsUploading(false);
     }

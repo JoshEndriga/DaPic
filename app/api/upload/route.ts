@@ -1,43 +1,33 @@
-import { put } from "@vercel/blob";
-import { neon } from "@neondatabase/serverless";
+import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import { NextResponse } from "next/server";
+
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024; // 30 MB
 
 export async function POST(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const filename = searchParams.get("filename");
-    const code = searchParams.get("code");
+    const body = (await request.json()) as HandleUploadBody;
 
-    if (!filename || !code || !request.body) {
-      return NextResponse.json({ error: "Missing data" }, { status: 400 });
-    }
+    const jsonResponse = await handleUpload({
+      body,
+      request,
+      onBeforeGenerateToken: async () => {
+        return {
+          allowedContentTypes: ["image/*"],
+          maximumSizeInBytes: MAX_IMAGE_BYTES,
+          addRandomSuffix: true,
+        };
+      },
+      onUploadCompleted: async () => {
+        // Record is saved immediately via /api/save-pic once client upload finishes
+      },
+    });
 
-    // 1. Calculate expiration date (Exactly 24 hours from now)
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 24);
-
-    // 2. Upload to Vercel Blob
-    // 'as any' bypasses the strict type check that caused your build to fail
-    const blob = await put(filename, request.body, {
-      access: "public",
-      addRandomSuffix: true,
-      expiresAt: expiresAt, 
-    } as any);
-
-    // 3. Save to Postgres using the Neon driver
-    const sql = neon(process.env.POSTGRES_URL!);
-    
-    await sql`
-      INSERT INTO pics (code, url)
-      VALUES (${code}, ${blob.url});
-    `;
-
-    return NextResponse.json(blob);
+    return NextResponse.json(jsonResponse);
   } catch (error) {
-    console.error("Upload error:", error);
+    console.error("Upload token error:", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Upload failed" }, 
-      { status: 500 }
+      { error: error instanceof Error ? error.message : "Upload failed" },
+      { status: 400 }
     );
   }
 }
