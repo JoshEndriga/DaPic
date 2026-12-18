@@ -21,8 +21,9 @@ export default function BgEditorModal({
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const historyRef = useRef<ImageData[]>([]);
 
-  const [tool, setTool] = useState<"erase" | "restore" | "pan">("erase");
+  const [tool, setTool] = useState<"wand" | "erase" | "restore" | "pan">("wand");
   const [brushSize, setBrushSize] = useState(28);
+  const [tolerance, setTolerance] = useState(32);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showOriginalHold, setShowOriginalHold] = useState(false);
@@ -90,6 +91,74 @@ export default function BgEditorModal({
     };
   };
 
+  /**
+   * Fast iterative flood-fill (Magic Wand) that erases all connected pixels
+   * matching the tapped pixel's color within [tolerance].
+   */
+  const runMagicWandErase = (pt: { x: number; y: number }) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const sx = Math.max(0, Math.min(w - 1, Math.floor(pt.x)));
+    const sy = Math.max(0, Math.min(h - 1, Math.floor(pt.y)));
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const startIdx = (sy * w + sx) * 4;
+    const sa = data[startIdx + 3];
+    if (sa === 0) return; // Already transparent
+
+    const sr = data[startIdx];
+    const sg = data[startIdx + 1];
+    const sb = data[startIdx + 2];
+    const maxDiff = tolerance * 3; // Sum of R+G+B channel differences
+
+    const visited = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+
+    const startPixel = sy * w + sx;
+    visited[startPixel] = 1;
+    queue[tail++] = startPixel;
+
+    while (head < tail) {
+      const p = queue[head++];
+      const idx = p * 4;
+      data[idx + 3] = 0; // Erase pixel to transparent
+
+      const x = p % w;
+      const y = (p - x) / w;
+
+      const tryNeighbor = (nx: number, ny: number) => {
+        const np = ny * w + nx;
+        if (visited[np]) return;
+        const nIdx = np * 4;
+        if (data[nIdx + 3] === 0) return;
+        const diff =
+          Math.abs(data[nIdx] - sr) +
+          Math.abs(data[nIdx + 1] - sg) +
+          Math.abs(data[nIdx + 2] - sb);
+        if (diff <= maxDiff) {
+          visited[np] = 1;
+          queue[tail++] = np;
+        }
+      };
+
+      if (x > 0) tryNeighbor(x - 1, y);
+      if (x < w - 1) tryNeighbor(x + 1, y);
+      if (y > 0) tryNeighbor(x, y - 1);
+      if (y < h - 1) tryNeighbor(x, y + 1);
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    historyRef.current = [...historyRef.current.slice(-14), ctx.getImageData(0, 0, w, h)];
+  };
+
   const paintStroke = (from: { x: number; y: number }, to: { x: number; y: number }) => {
     const canvas = canvasRef.current;
     const oCanvas = origCanvasRef.current;
@@ -142,8 +211,12 @@ export default function BgEditorModal({
       panStartRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
       return;
     }
-    isDrawingRef.current = true;
     const pt = getCanvasPoint(e);
+    if (tool === "wand") {
+      runMagicWandErase(pt);
+      return;
+    }
+    isDrawingRef.current = true;
     lastPtRef.current = pt;
     paintStroke(pt, pt);
   };
@@ -202,7 +275,9 @@ export default function BgEditorModal({
         <button onClick={onClose} className="text-xs px-3 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300">
           Cancel
         </button>
-        <span className="text-xs font-bold tracking-widest uppercase text-zinc-300">Touch-Up Editor</span>
+        <span className="text-xs font-bold tracking-widest uppercase text-zinc-300">
+          {tool === "wand" ? "Magic Wand — Tap Color to Erase" : "Touch-Up Editor"}
+        </span>
         <button
           onClick={handleDone}
           disabled={!ready}
@@ -257,6 +332,16 @@ export default function BgEditorModal({
       <div className="p-4 border-t border-zinc-800 bg-zinc-950 space-y-3">
         <div className="flex flex-wrap items-center justify-center gap-2">
           <button
+            onClick={() => setTool("wand")}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold border ${
+              tool === "wand"
+                ? "bg-purple-600 border-purple-400 text-white"
+                : "bg-zinc-900 border-zinc-700 text-zinc-300"
+            }`}
+          >
+            Magic Wand
+          </button>
+          <button
             onClick={() => setTool("erase")}
             className={`px-3.5 py-2 rounded-md text-xs font-bold border ${
               tool === "erase"
@@ -303,17 +388,31 @@ export default function BgEditorModal({
         </div>
 
         <div className="max-w-md mx-auto grid grid-cols-2 gap-4 text-xs text-zinc-400">
-          <label className="flex items-center gap-2">
-            <span>Brush</span>
-            <input
-              type="range"
-              min={8}
-              max={80}
-              value={brushSize}
-              onChange={(e) => setBrushSize(Number(e.target.value))}
-              className="flex-1 accent-white"
-            />
-          </label>
+          {tool === "wand" ? (
+            <label className="flex items-center gap-2">
+              <span>Tolerance {tolerance}</span>
+              <input
+                type="range"
+                min={5}
+                max={100}
+                value={tolerance}
+                onChange={(e) => setTolerance(Number(e.target.value))}
+                className="flex-1 accent-purple-500"
+              />
+            </label>
+          ) : (
+            <label className="flex items-center gap-2">
+              <span>Brush {brushSize}</span>
+              <input
+                type="range"
+                min={8}
+                max={80}
+                value={brushSize}
+                onChange={(e) => setBrushSize(Number(e.target.value))}
+                className="flex-1 accent-white"
+              />
+            </label>
+          )}
           <label className="flex items-center gap-2">
             <span>Zoom {zoom.toFixed(1)}×</span>
             <input

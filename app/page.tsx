@@ -496,27 +496,37 @@ export default function DaPicHome() {
                 )}
               </div>
 
-              {/* Remove BG + Touch-Up + Local Download Tools */}
+              {/* Remove BG + Magic Wand / Touch-Up + Local Download Tools */}
               {uploadImage && !isSuccess && (
                 <div className="w-full flex flex-wrap gap-2">
                   {!bgRemoved ? (
-                    <button
-                      type="button"
-                      onClick={handleRemoveBg}
-                      disabled={isRemovingBg || isUploading}
-                      className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase disabled:opacity-50"
-                    >
-                      {isRemovingBg ? bgProgress || "REMOVING BG..." : "REMOVE BG"}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleRemoveBg}
+                        disabled={isRemovingBg || isUploading}
+                        className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                      >
+                        {isRemovingBg ? bgProgress || "REMOVING BG..." : "AUTO REMOVE BG"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBgEditor(true)}
+                        disabled={isRemovingBg || isUploading}
+                        className="py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                      >
+                        EDIT / WAND
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
                         type="button"
                         onClick={() => setShowBgEditor(true)}
                         disabled={isUploading}
-                        className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase"
+                        className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase"
                       >
-                        TOUCH UP
+                        TOUCH UP / WAND
                       </button>
                       <button
                         type="button"
@@ -627,6 +637,7 @@ export default function DaPicHome() {
           onApply={(editedFile, editedUrl) => {
             setUploadImage(editedFile);
             setPreviewUrl(editedUrl);
+            setBgRemoved(true);
             setShowBgEditor(false);
           }}
         />
