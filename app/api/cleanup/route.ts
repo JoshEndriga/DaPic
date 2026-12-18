@@ -9,7 +9,7 @@ export async function runCleanup() {
   const expired = await sql`
     SELECT id, url FROM pics
     WHERE (delete_after IS NOT NULL AND delete_after <= NOW())
-       OR (delete_after IS NULL AND COALESCE(last_accessed_at, created_at) <= NOW() - INTERVAL '7 days');
+       OR COALESCE(last_accessed_at, created_at) <= NOW() - INTERVAL '7 days';
   `;
 
   if (expired.length === 0) {
