@@ -7,7 +7,7 @@ interface BgEditorModalProps {
   cutoutUrl: string;
   originalName: string;
   onClose: () => void;
-  onApply: (editedFile: File, previewUrl: string) => void;
+  onApply: (editedFile: File, previewUrl: string, wasModified: boolean) => void;
 }
 
 export default function BgEditorModal({
@@ -28,6 +28,12 @@ export default function BgEditorModal({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showOriginalHold, setShowOriginalHold] = useState(false);
   const [ready, setReady] = useState(false);
+
+  // Built-in Auto Remove BG state
+  const [isRemovingBg, setIsRemovingBg] = useState(false);
+  const [bgProgress, setBgProgress] = useState("");
+  const [editorError, setEditorError] = useState("");
+  const [modified, setModified] = useState(cutoutUrl !== originalUrl);
 
   const isDrawingRef = useRef(false);
   const lastPtRef = useRef<{ x: number; y: number } | null>(null);
@@ -80,6 +86,73 @@ export default function BgEditorModal({
     };
   }, [originalUrl, cutoutUrl]);
 
+  const handleAutoRemoveBg = async () => {
+    if (!ready || isRemovingBg) return;
+    const oCanvas = origCanvasRef.current;
+    const canvas = canvasRef.current;
+    if (!oCanvas || !canvas) return;
+
+    setIsRemovingBg(true);
+    setEditorError("");
+    setBgProgress("Loading AI...");
+    try {
+      const origBlob = await new Promise<Blob | null>((resolve) =>
+        oCanvas.toBlob((b) => resolve(b), "image/png")
+      );
+      if (!origBlob) throw new Error("Could not read image");
+
+      const { removeBackground } = await import("@imgly/background-removal");
+      const resultBlob = await removeBackground(origBlob, {
+        progress: (key: string, current: number, total: number) => {
+          if (total > 0) {
+            const pct = Math.min(100, Math.round((current / total) * 100));
+            setBgProgress(key.includes("fetch") ? `Model ${pct}%` : `Removing ${pct}%`);
+          }
+        },
+      });
+
+      const resultUrl = URL.createObjectURL(resultBlob);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Failed loading cutout"));
+        img.src = resultUrl;
+      });
+
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        historyRef.current = [
+          ...historyRef.current.slice(-14),
+          ctx.getImageData(0, 0, canvas.width, canvas.height),
+        ];
+        setModified(true);
+      }
+      URL.revokeObjectURL(resultUrl);
+    } catch (err) {
+      console.error("[DaPic] Auto Remove BG error:", err);
+      setEditorError(err instanceof Error ? err.message : "Auto Remove BG failed.");
+    } finally {
+      setIsRemovingBg(false);
+      setBgProgress("");
+    }
+  };
+
+  const handleResetOriginal = () => {
+    const canvas = canvasRef.current;
+    const oCanvas = origCanvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !oCanvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(oCanvas, 0, 0, canvas.width, canvas.height);
+    historyRef.current = [
+      ...historyRef.current.slice(-14),
+      ctx.getImageData(0, 0, canvas.width, canvas.height),
+    ];
+    setModified(false);
+  };
+
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
@@ -91,10 +164,6 @@ export default function BgEditorModal({
     };
   };
 
-  /**
-   * Fast iterative flood-fill (Magic Wand) that erases all connected pixels
-   * matching the tapped pixel's color within [tolerance].
-   */
   const runMagicWandErase = (pt: { x: number; y: number }) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -110,12 +179,12 @@ export default function BgEditorModal({
     const data = imgData.data;
     const startIdx = (sy * w + sx) * 4;
     const sa = data[startIdx + 3];
-    if (sa === 0) return; // Already transparent
+    if (sa === 0) return;
 
     const sr = data[startIdx];
     const sg = data[startIdx + 1];
     const sb = data[startIdx + 2];
-    const maxDiff = tolerance * 3; // Sum of R+G+B channel differences
+    const maxDiff = tolerance * 3;
 
     const visited = new Uint8Array(w * h);
     const queue = new Int32Array(w * h);
@@ -129,7 +198,7 @@ export default function BgEditorModal({
     while (head < tail) {
       const p = queue[head++];
       const idx = p * 4;
-      data[idx + 3] = 0; // Erase pixel to transparent
+      data[idx + 3] = 0;
 
       const x = p % w;
       const y = (p - x) / w;
@@ -157,6 +226,7 @@ export default function BgEditorModal({
 
     ctx.putImageData(imgData, 0, 0);
     historyRef.current = [...historyRef.current.slice(-14), ctx.getImageData(0, 0, w, h)];
+    setModified(true);
   };
 
   const paintStroke = (from: { x: number; y: number }, to: { x: number; y: number }) => {
@@ -202,10 +272,11 @@ export default function BgEditorModal({
       }
       ctx.restore();
     }
+    setModified(true);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!ready) return;
+    if (!ready || isRemovingBg) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     if (tool === "pan") {
       panStartRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
@@ -222,7 +293,7 @@ export default function BgEditorModal({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!ready) return;
+    if (!ready || isRemovingBg) return;
     if (tool === "pan" && panStartRef.current) {
       setPan({
         x: panStartRef.current.px + (e.clientX - panStartRef.current.x),
@@ -263,8 +334,8 @@ export default function BgEditorModal({
     canvas.toBlob((blob) => {
       if (!blob) return;
       const base = originalName.replace(/\.[^.]+$/, "");
-      const file = new File([blob], `${base}_nobg.png`, { type: "image/png" });
-      onApply(file, URL.createObjectURL(blob));
+      const file = new File([blob], `${base}${modified ? "_nobg" : ""}.png`, { type: "image/png" });
+      onApply(file, URL.createObjectURL(blob), modified);
     }, "image/png");
   };
 
@@ -272,15 +343,19 @@ export default function BgEditorModal({
     <div className="fixed inset-0 z-[200] bg-black/95 flex flex-col">
       {/* Top Bar */}
       <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between gap-2 bg-zinc-950">
-        <button onClick={onClose} className="text-xs px-3 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300">
+        <button
+          onClick={onClose}
+          disabled={isRemovingBg}
+          className="text-xs px-3 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300 disabled:opacity-40"
+        >
           Cancel
         </button>
         <span className="text-xs font-bold tracking-widest uppercase text-zinc-300">
-          {tool === "wand" ? "Magic Wand — Tap Color to Erase" : "Touch-Up Editor"}
+          Edit / Remove BG
         </span>
         <button
           onClick={handleDone}
-          disabled={!ready}
+          disabled={!ready || isRemovingBg}
           className="text-xs px-4 py-1.5 rounded bg-white text-black font-bold hover:bg-zinc-200 disabled:opacity-40"
         >
           Done
@@ -303,13 +378,12 @@ export default function BgEditorModal({
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: "center center",
           }}
-          className="relative max-w-[92vw] max-h-[65vh] flex items-center justify-center"
+          className="relative max-w-[92vw] max-h-[62vh] flex items-center justify-center"
         >
-          {/* Faint original ghost underneath when Restore mode is active, or full when holding Compare */}
           <img
             src={originalUrl}
             alt="Original guide"
-            className="pointer-events-none select-none max-w-[92vw] max-h-[65vh] object-contain"
+            className="pointer-events-none select-none max-w-[92vw] max-h-[62vh] object-contain"
             style={{
               opacity: showOriginalHold ? 1 : tool === "restore" ? 0.28 : 0,
             }}
@@ -326,10 +400,55 @@ export default function BgEditorModal({
             style={{ opacity: showOriginalHold ? 0 : 1 }}
           />
         </div>
+
+        {isRemovingBg && (
+          <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2">
+            <div className="w-8 h-8 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+            <span className="text-xs font-bold tracking-wider uppercase text-white">
+              {bgProgress || "Removing Background..."}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Bottom Controls */}
+      {/* Bottom Studio Toolbar */}
       <div className="p-4 border-t border-zinc-800 bg-zinc-950 space-y-3">
+        {editorError && <p className="text-center text-red-400 text-xs">{editorError}</p>}
+
+        {/* Primary Action Row: Auto Remove BG + Reset Original */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            onClick={handleAutoRemoveBg}
+            disabled={!ready || isRemovingBg}
+            className="px-4 py-2 rounded-md text-xs font-bold bg-white text-black hover:bg-zinc-200 disabled:opacity-40"
+          >
+            {isRemovingBg ? bgProgress || "Removing..." : "Auto Remove BG (AI)"}
+          </button>
+          <button
+            onClick={handleUndo}
+            disabled={isRemovingBg}
+            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300 hover:border-white disabled:opacity-40"
+          >
+            Undo
+          </button>
+          <button
+            onClick={handleResetOriginal}
+            disabled={isRemovingBg}
+            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300 hover:border-white disabled:opacity-40"
+          >
+            Reset
+          </button>
+          <button
+            onPointerDown={() => setShowOriginalHold(true)}
+            onPointerUp={() => setShowOriginalHold(false)}
+            onPointerLeave={() => setShowOriginalHold(false)}
+            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300"
+          >
+            Hold Original
+          </button>
+        </div>
+
+        {/* Manual Tools Row */}
         <div className="flex flex-wrap items-center justify-center gap-2">
           <button
             onClick={() => setTool("wand")}
@@ -370,20 +489,6 @@ export default function BgEditorModal({
             }`}
           >
             Pan
-          </button>
-          <button
-            onClick={handleUndo}
-            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300 hover:border-white"
-          >
-            Undo
-          </button>
-          <button
-            onPointerDown={() => setShowOriginalHold(true)}
-            onPointerUp={() => setShowOriginalHold(false)}
-            onPointerLeave={() => setShowOriginalHold(false)}
-            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300"
-          >
-            Hold Original
           </button>
         </div>
 

@@ -42,8 +42,6 @@ export default function DaPicHome() {
   const [viewLocalOrigUrl, setViewLocalOrigUrl] = useState<string | null>(null);
   const [viewEditedUrl, setViewEditedUrl] = useState<string | null>(null);
   const [viewBgRemoved, setViewBgRemoved] = useState(false);
-  const [isRemovingViewBg, setIsRemovingViewBg] = useState(false);
-  const [viewBgProgress, setViewBgProgress] = useState("");
   const [showViewBgEditor, setShowViewBgEditor] = useState(false);
   const [viewMessage, setViewMessage] = useState("");
   const [isSearching, setIsSearching] = useState(false);
@@ -55,8 +53,6 @@ export default function DaPicHome() {
   const [uploadImage, setUploadImage] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [bgRemoved, setBgRemoved] = useState(false);
-  const [isRemovingBg, setIsRemovingBg] = useState(false);
-  const [bgProgress, setBgProgress] = useState("");
   const [showBgEditor, setShowBgEditor] = useState(false);
 
   const [uploadMessage, setUploadMessage] = useState("");
@@ -67,15 +63,12 @@ export default function DaPicHome() {
   const [countdown, setCountdown] = useState(5);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // --- Reset Upload State Helper ---
   const resetUploadState = () => {
     setOriginalFile(null);
     setOriginalPreviewUrl(null);
     setUploadImage(null);
     setPreviewUrl(null);
     setBgRemoved(false);
-    setIsRemovingBg(false);
-    setBgProgress("");
     setShowBgEditor(false);
     setGeneratedCode(null);
     setUploadMessage("");
@@ -90,7 +83,6 @@ export default function DaPicHome() {
   const [showHistory, setShowHistory] = useState(false);
   const [historyItems, setHistoryItems] = useState<{ code: string; timestamp: number }[]>([]);
 
-  // --- Dynamic Countdown Hook ---
   useEffect(() => {
     if (isSuccess && countdown > 0) {
       const timer = setTimeout(() => setCountdown(countdown - 1), 1000);
@@ -100,14 +92,12 @@ export default function DaPicHome() {
     }
   }, [isSuccess, countdown]);
 
-  // --- Reset Upload State on Tab Change ---
   useEffect(() => {
     if (activeTab === "view") {
       resetUploadState();
     }
   }, [activeTab]);
 
-  // --- Load/Cleanup History (7 days) ---
   const loadAndCleanupHistory = () => {
     const saved = JSON.parse(localStorage.getItem("daPicHistory") || "[]");
     const now = Date.now();
@@ -130,7 +120,6 @@ export default function DaPicHome() {
     setViewLocalOrigUrl(null);
     setViewEditedUrl(null);
     setViewBgRemoved(false);
-    setViewBgProgress("");
     setShowViewBgEditor(false);
 
     try {
@@ -151,58 +140,19 @@ export default function DaPicHome() {
     }
   };
 
-  const ensureViewLocalBlob = async (): Promise<{ blob: Blob; objUrl: string } | null> => {
-    if (!viewResult) return null;
-    try {
-      const res = await fetch(viewResult);
-      const blob = await res.blob();
-      const objUrl = viewLocalOrigUrl || URL.createObjectURL(blob);
-      if (!viewLocalOrigUrl) setViewLocalOrigUrl(objUrl);
-      return { blob, objUrl };
-    } catch (err) {
-      console.error("[DaPic] Failed fetching view image for editing:", err);
-      setViewMessage("Could not load image for editing.");
-      return null;
-    }
-  };
-
-  const handleRemoveViewBg = async () => {
-    if (!viewResult || isRemovingViewBg) return;
-    setIsRemovingViewBg(true);
-    setViewMessage("");
-    setViewBgProgress("Loading AI model...");
-    try {
-      const local = await ensureViewLocalBlob();
-      if (!local) return;
-      const { removeBackground } = await import("@imgly/background-removal");
-      const resultBlob = await removeBackground(local.blob, {
-        progress: (key: string, current: number, total: number) => {
-          if (total > 0) {
-            const pct = Math.min(100, Math.round((current / total) * 100));
-            setViewBgProgress(key.includes("fetch") ? `Loading model ${pct}%` : `Removing BG ${pct}%`);
-          }
-        },
-      });
-      setViewEditedUrl(URL.createObjectURL(resultBlob));
-      setViewBgRemoved(true);
-    } catch (err) {
-      console.error("[DaPic] View Remove BG error:", err);
-      setViewMessage(err instanceof Error ? err.message : "Remove BG failed.");
-    } finally {
-      setIsRemovingViewBg(false);
-      setViewBgProgress("");
-    }
-  };
-
   const handleOpenViewEditor = async () => {
-    const local = await ensureViewLocalBlob();
-    if (!local) return;
-    setShowViewBgEditor(true);
-  };
-
-  const handleRevertViewOriginal = () => {
-    setViewEditedUrl(null);
-    setViewBgRemoved(false);
+    if (!viewResult) return;
+    try {
+      if (!viewLocalOrigUrl) {
+        const res = await fetch(viewResult);
+        const blob = await res.blob();
+        setViewLocalOrigUrl(URL.createObjectURL(blob));
+      }
+      setShowViewBgEditor(true);
+    } catch (err) {
+      console.error("[DaPic] Failed loading view image into editor:", err);
+      setViewMessage("Could not open editor for this image.");
+    }
   };
 
   const handleDownloadViewedImage = async () => {
@@ -212,11 +162,12 @@ export default function DaPicHome() {
     try {
       const res = await fetch(activeUrl);
       const blob = await res.blob();
-      const ext = viewBgRemoved || blob.type.includes("png")
-        ? "png"
-        : blob.type.includes("webp")
-        ? "webp"
-        : "jpg";
+      const ext =
+        viewBgRemoved || blob.type.includes("png")
+          ? "png"
+          : blob.type.includes("webp")
+          ? "webp"
+          : "jpg";
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;
@@ -254,49 +205,12 @@ export default function DaPicHome() {
       setUploadImage(file);
       setPreviewUrl(url);
       setBgRemoved(false);
-      setBgProgress("");
       setUploadMessage("");
       const newCode = Math.floor(100000 + Math.random() * 900000).toString();
       setGeneratedCode(newCode);
       setIsSuccess(false);
       setIsCopied(false);
     }
-  };
-
-  const handleRemoveBg = async () => {
-    if (!originalFile || isRemovingBg) return;
-    setIsRemovingBg(true);
-    setUploadMessage("");
-    setBgProgress("Loading AI model...");
-    try {
-      const { removeBackground } = await import("@imgly/background-removal");
-      const resultBlob = await removeBackground(originalFile, {
-        progress: (key: string, current: number, total: number) => {
-          if (total > 0) {
-            const pct = Math.min(100, Math.round((current / total) * 100));
-            setBgProgress(key.includes("fetch") ? `Loading model ${pct}%` : `Removing BG ${pct}%`);
-          }
-        },
-      });
-      const base = originalFile.name.replace(/\.[^.]+$/, "");
-      const cutFile = new File([resultBlob], `${base}_nobg.png`, { type: "image/png" });
-      setUploadImage(cutFile);
-      setPreviewUrl(URL.createObjectURL(resultBlob));
-      setBgRemoved(true);
-    } catch (err) {
-      console.error("[DaPic] Remove BG error:", err);
-      setUploadMessage(err instanceof Error ? err.message : "Remove BG failed.");
-    } finally {
-      setIsRemovingBg(false);
-      setBgProgress("");
-    }
-  };
-
-  const handleRevertOriginal = () => {
-    if (!originalFile || !originalPreviewUrl) return;
-    setUploadImage(originalFile);
-    setPreviewUrl(originalPreviewUrl);
-    setBgRemoved(false);
   };
 
   const handleDownloadLocal = () => {
@@ -317,7 +231,6 @@ export default function DaPicHome() {
     setUploadMessage("");
 
     try {
-      // Keep 100% original image unless it exceeds 30 MB
       const fileToUpload = await compressOnlyIfOverLimit(uploadImage);
       const safeName = fileToUpload.name.replace(/[^a-zA-Z0-9._-]/g, "_");
 
@@ -537,59 +450,24 @@ export default function DaPicHome() {
                     </a>
                   </div>
 
-                  {/* View Tab Remove BG + Magic Wand Tools */}
-                  <div className="w-full flex flex-wrap gap-2">
-                    {!viewBgRemoved ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={handleRemoveViewBg}
-                          disabled={isRemovingViewBg}
-                          className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase disabled:opacity-50"
-                        >
-                          {isRemovingViewBg ? viewBgProgress || "REMOVING BG..." : "AUTO REMOVE BG"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleOpenViewEditor}
-                          disabled={isRemovingViewBg}
-                          className="py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
-                        >
-                          EDIT / WAND
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={handleOpenViewEditor}
-                          className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase"
-                        >
-                          TOUCH UP / WAND
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleRevertViewOriginal}
-                          className="py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs text-zinc-300 font-bold uppercase"
-                        >
-                          REVERT
-                        </button>
-                      </>
-                    )}
+                  {/* Single Edit / Remove BG button + Download */}
+                  <div className="w-full flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenViewEditor}
+                      className="flex-1 py-2.5 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase"
+                    >
+                      EDIT / REMOVE BG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadViewedImage}
+                      disabled={isDownloadingView}
+                      className="flex-1 py-2.5 px-3 rounded-md border border-green-500/60 bg-zinc-900 hover:bg-green-500/10 text-green-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                    >
+                      {isDownloadingView ? "DOWNLOADING..." : viewBgRemoved ? "DOWNLOAD PNG" : "DOWNLOAD"}
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadViewedImage}
-                    disabled={isDownloadingView || isRemovingViewBg}
-                    className="w-full py-2.5 rounded-md border border-green-500/60 bg-zinc-900 hover:bg-green-500/10 text-green-400 text-xs font-bold tracking-wider uppercase transition-colors disabled:opacity-50"
-                  >
-                    {isDownloadingView
-                      ? "DOWNLOADING..."
-                      : viewBgRemoved
-                      ? "DOWNLOAD PNG (NO BG)"
-                      : "DOWNLOAD IMAGE"}
-                  </button>
                 </>
               )}
             </div>
@@ -619,7 +497,7 @@ export default function DaPicHome() {
                   accept="image/*"
                   onChange={handleImageChange}
                   ref={fileInputRef}
-                  disabled={isSuccess || isUploading || isRemovingBg}
+                  disabled={isSuccess || isUploading}
                   className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer disabled:cursor-default"
                 />
                 {previewUrl ? (
@@ -629,55 +507,26 @@ export default function DaPicHome() {
                 )}
               </div>
 
-              {/* Remove BG + Magic Wand / Touch-Up + Local Download Tools */}
+              {/* Single Edit / Remove BG button (+ Download PNG if edited) */}
               {uploadImage && !isSuccess && (
-                <div className="w-full flex flex-wrap gap-2">
-                  {!bgRemoved ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleRemoveBg}
-                        disabled={isRemovingBg || isUploading}
-                        className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase disabled:opacity-50"
-                      >
-                        {isRemovingBg ? bgProgress || "REMOVING BG..." : "AUTO REMOVE BG"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowBgEditor(true)}
-                        disabled={isRemovingBg || isUploading}
-                        className="py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
-                      >
-                        EDIT / WAND
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setShowBgEditor(true)}
-                        disabled={isUploading}
-                        className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase"
-                      >
-                        TOUCH UP / WAND
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleRevertOriginal}
-                        disabled={isUploading}
-                        className="py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs text-zinc-300 font-bold uppercase"
-                      >
-                        REVERT
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDownloadLocal}
-                        disabled={isUploading}
-                        className="py-2 px-3 rounded-md bg-zinc-900 border border-green-500/60 text-green-400 hover:bg-green-500/10 text-xs font-bold uppercase"
-                      >
-                        DOWNLOAD PNG
-                      </button>
-                    </>
+                <div className="w-full flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBgEditor(true)}
+                    disabled={isUploading}
+                    className="flex-1 py-2.5 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                  >
+                    EDIT / REMOVE BG
+                  </button>
+                  {bgRemoved && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadLocal}
+                      disabled={isUploading}
+                      className="py-2.5 px-3 rounded-md bg-zinc-900 border border-green-500/60 text-green-400 hover:bg-green-500/10 text-xs font-bold uppercase"
+                    >
+                      DOWNLOAD PNG
+                    </button>
                   )}
                 </div>
               )}
@@ -725,9 +574,9 @@ export default function DaPicHome() {
               {!isSuccess ? (
                 <button
                   type="submit"
-                  disabled={!uploadImage || isUploading || isRemovingBg}
+                  disabled={!uploadImage || isUploading}
                   className={`w-full font-bold py-3 rounded-md transition-all ${
-                    uploadImage && !isUploading && !isRemovingBg
+                    uploadImage && !isUploading
                       ? "bg-white text-black active:scale-[0.98]"
                       : "bg-zinc-800 text-zinc-500"
                   }`}
@@ -767,10 +616,16 @@ export default function DaPicHome() {
           cutoutUrl={previewUrl}
           originalName={originalFile.name}
           onClose={() => setShowBgEditor(false)}
-          onApply={(editedFile, editedUrl) => {
-            setUploadImage(editedFile);
-            setPreviewUrl(editedUrl);
-            setBgRemoved(true);
+          onApply={(editedFile, editedUrl, wasModified) => {
+            if (wasModified) {
+              setUploadImage(editedFile);
+              setPreviewUrl(editedUrl);
+              setBgRemoved(true);
+            } else {
+              setUploadImage(originalFile);
+              setPreviewUrl(originalPreviewUrl);
+              setBgRemoved(false);
+            }
             setShowBgEditor(false);
           }}
         />
@@ -782,9 +637,14 @@ export default function DaPicHome() {
           cutoutUrl={viewEditedUrl || viewLocalOrigUrl}
           originalName={`DaPic_${searchCode || "image"}.png`}
           onClose={() => setShowViewBgEditor(false)}
-          onApply={(_editedFile, editedUrl) => {
-            setViewEditedUrl(editedUrl);
-            setViewBgRemoved(true);
+          onApply={(_editedFile, editedUrl, wasModified) => {
+            if (wasModified) {
+              setViewEditedUrl(editedUrl);
+              setViewBgRemoved(true);
+            } else {
+              setViewEditedUrl(null);
+              setViewBgRemoved(false);
+            }
             setShowViewBgEditor(false);
           }}
         />
