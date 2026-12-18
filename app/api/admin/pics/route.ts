@@ -34,7 +34,7 @@ export async function GET() {
     try {
       let cursor: string | undefined = undefined;
       for (let page = 0; page < 10; page++) {
-        const res = await list({ cursor, limit: 1000 });
+        const res: Awaited<ReturnType<typeof list>> = await list({ cursor, limit: 1000 });
         for (const b of res.blobs) {
           totalUsedBytes += b.size;
           blobCount += 1;
