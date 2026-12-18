@@ -1,5 +1,5 @@
-import { neon } from "@neondatabase/serverless";
 import { NextResponse } from "next/server";
+import { ensureSchema, getSql } from "@/lib/db";
 
 export async function POST(request: Request) {
   try {
@@ -11,10 +11,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid code or image URL" }, { status: 400 });
     }
 
-    const sql = neon(process.env.POSTGRES_URL!);
+    await ensureSchema();
+    const sql = getSql();
     await sql`
-      INSERT INTO pics (code, url)
-      VALUES (${code}, ${url});
+      INSERT INTO pics (code, url, last_accessed_at, search_count, delete_after)
+      VALUES (${code}, ${url}, NOW(), 0, NULL);
     `;
 
     return NextResponse.json({ ok: true, code, url });

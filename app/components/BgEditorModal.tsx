@@ -1,0 +1,337 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+
+interface BgEditorModalProps {
+  originalUrl: string;
+  cutoutUrl: string;
+  originalName: string;
+  onClose: () => void;
+  onApply: (editedFile: File, previewUrl: string) => void;
+}
+
+export default function BgEditorModal({
+  originalUrl,
+  cutoutUrl,
+  originalName,
+  onClose,
+  onApply,
+}: BgEditorModalProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const historyRef = useRef<ImageData[]>([]);
+
+  const [tool, setTool] = useState<"erase" | "restore" | "pan">("erase");
+  const [brushSize, setBrushSize] = useState(28);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [showOriginalHold, setShowOriginalHold] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  const isDrawingRef = useRef(false);
+  const lastPtRef = useRef<{ x: number; y: number } | null>(null);
+  const panStartRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const origImg = new Image();
+    const cutImg = new Image();
+    origImg.crossOrigin = "anonymous";
+    cutImg.crossOrigin = "anonymous";
+
+    let loadedCount = 0;
+    const onBothLoaded = () => {
+      if (cancelled) return;
+      loadedCount++;
+      if (loadedCount < 2) return;
+
+      const w = cutImg.naturalWidth || origImg.naturalWidth;
+      const h = cutImg.naturalHeight || origImg.naturalHeight;
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(cutImg, 0, 0, w, h);
+
+      const oCanvas = document.createElement("canvas");
+      oCanvas.width = w;
+      oCanvas.height = h;
+      const oCtx = oCanvas.getContext("2d");
+      if (oCtx) {
+        oCtx.drawImage(origImg, 0, 0, w, h);
+      }
+      origCanvasRef.current = oCanvas;
+      historyRef.current = [ctx.getImageData(0, 0, w, h)];
+      setReady(true);
+    };
+
+    origImg.onload = onBothLoaded;
+    cutImg.onload = onBothLoaded;
+    origImg.src = originalUrl;
+    cutImg.src = cutoutUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [originalUrl, cutoutUrl]);
+
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const paintStroke = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const canvas = canvasRef.current;
+    const oCanvas = origCanvasRef.current;
+    if (!canvas || !oCanvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const radius = (brushSize * (canvas.width / Math.max(1, rect.width))) / 2;
+
+    const dist = Math.hypot(to.x - from.x, to.y - from.y);
+    const steps = Math.max(1, Math.ceil(dist / Math.max(2, radius * 0.35)));
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const cx = from.x + (to.x - from.x) * t;
+      const cy = from.y + (to.y - from.y) * t;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.clip();
+
+      if (tool === "erase") {
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.fillStyle = "rgba(0,0,0,1)";
+        ctx.fillRect(cx - radius - 1, cy - radius - 1, radius * 2 + 2, radius * 2 + 2);
+      } else if (tool === "restore") {
+        ctx.globalCompositeOperation = "source-over";
+        ctx.drawImage(
+          oCanvas,
+          cx - radius,
+          cy - radius,
+          radius * 2,
+          radius * 2,
+          cx - radius,
+          cy - radius,
+          radius * 2,
+          radius * 2
+        );
+      }
+      ctx.restore();
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!ready) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (tool === "pan") {
+      panStartRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+      return;
+    }
+    isDrawingRef.current = true;
+    const pt = getCanvasPoint(e);
+    lastPtRef.current = pt;
+    paintStroke(pt, pt);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!ready) return;
+    if (tool === "pan" && panStartRef.current) {
+      setPan({
+        x: panStartRef.current.px + (e.clientX - panStartRef.current.x),
+        y: panStartRef.current.py + (e.clientY - panStartRef.current.y),
+      });
+      return;
+    }
+    if (!isDrawingRef.current || !lastPtRef.current) return;
+    const pt = getCanvasPoint(e);
+    paintStroke(lastPtRef.current, pt);
+    lastPtRef.current = pt;
+  };
+
+  const handlePointerUp = () => {
+    panStartRef.current = null;
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    lastPtRef.current = null;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas && ctx) {
+      historyRef.current = [...historyRef.current.slice(-14), ctx.getImageData(0, 0, canvas.width, canvas.height)];
+    }
+  };
+
+  const handleUndo = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx || historyRef.current.length <= 1) return;
+    historyRef.current.pop();
+    const prev = historyRef.current[historyRef.current.length - 1];
+    ctx.putImageData(prev, 0, 0);
+  };
+
+  const handleDone = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const base = originalName.replace(/\.[^.]+$/, "");
+      const file = new File([blob], `${base}_nobg.png`, { type: "image/png" });
+      onApply(file, URL.createObjectURL(blob));
+    }, "image/png");
+  };
+
+  return (
+    <div className="fixed inset-0 z-[200] bg-black/95 flex flex-col">
+      {/* Top Bar */}
+      <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between gap-2 bg-zinc-950">
+        <button onClick={onClose} className="text-xs px-3 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300">
+          Cancel
+        </button>
+        <span className="text-xs font-bold tracking-widest uppercase text-zinc-300">Touch-Up Editor</span>
+        <button
+          onClick={handleDone}
+          disabled={!ready}
+          className="text-xs px-4 py-1.5 rounded bg-white text-black font-bold hover:bg-zinc-200 disabled:opacity-40"
+        >
+          Done
+        </button>
+      </div>
+
+      {/* Canvas Viewport with Checkerboard */}
+      <div
+        className="flex-grow relative overflow-hidden flex items-center justify-center touch-none select-none"
+        style={{
+          backgroundImage:
+            "linear-gradient(45deg, #1a1a22 25%, transparent 25%), linear-gradient(-45deg, #1a1a22 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #1a1a22 75%), linear-gradient(-45deg, transparent 75%, #1a1a22 75%)",
+          backgroundSize: "20px 20px",
+          backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0px",
+          backgroundColor: "#101016",
+        }}
+      >
+        <div
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: "center center",
+          }}
+          className="relative max-w-[92vw] max-h-[65vh] flex items-center justify-center"
+        >
+          {/* Faint original ghost underneath when Restore mode is active, or full when holding Compare */}
+          <img
+            src={originalUrl}
+            alt="Original guide"
+            className="pointer-events-none select-none max-w-[92vw] max-h-[65vh] object-contain"
+            style={{
+              opacity: showOriginalHold ? 1 : tool === "restore" ? 0.28 : 0,
+            }}
+          />
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className={`absolute inset-0 w-full h-full object-contain ${
+              tool === "pan" ? "cursor-grab" : "cursor-crosshair"
+            }`}
+            style={{ opacity: showOriginalHold ? 0 : 1 }}
+          />
+        </div>
+      </div>
+
+      {/* Bottom Controls */}
+      <div className="p-4 border-t border-zinc-800 bg-zinc-950 space-y-3">
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            onClick={() => setTool("erase")}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold border ${
+              tool === "erase"
+                ? "bg-red-600 border-red-400 text-white"
+                : "bg-zinc-900 border-zinc-700 text-zinc-300"
+            }`}
+          >
+            Erase
+          </button>
+          <button
+            onClick={() => setTool("restore")}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold border ${
+              tool === "restore"
+                ? "bg-green-600 border-green-400 text-white"
+                : "bg-zinc-900 border-zinc-700 text-zinc-300"
+            }`}
+          >
+            Restore
+          </button>
+          <button
+            onClick={() => setTool("pan")}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold border ${
+              tool === "pan"
+                ? "bg-sky-600 border-sky-400 text-white"
+                : "bg-zinc-900 border-zinc-700 text-zinc-300"
+            }`}
+          >
+            Pan
+          </button>
+          <button
+            onClick={handleUndo}
+            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300 hover:border-white"
+          >
+            Undo
+          </button>
+          <button
+            onPointerDown={() => setShowOriginalHold(true)}
+            onPointerUp={() => setShowOriginalHold(false)}
+            onPointerLeave={() => setShowOriginalHold(false)}
+            className="px-3 py-2 rounded-md text-xs font-bold bg-zinc-900 border border-zinc-700 text-zinc-300"
+          >
+            Hold Original
+          </button>
+        </div>
+
+        <div className="max-w-md mx-auto grid grid-cols-2 gap-4 text-xs text-zinc-400">
+          <label className="flex items-center gap-2">
+            <span>Brush</span>
+            <input
+              type="range"
+              min={8}
+              max={80}
+              value={brushSize}
+              onChange={(e) => setBrushSize(Number(e.target.value))}
+              className="flex-1 accent-white"
+            />
+          </label>
+          <label className="flex items-center gap-2">
+            <span>Zoom {zoom.toFixed(1)}×</span>
+            <input
+              type="range"
+              min={1}
+              max={4}
+              step={0.2}
+              value={zoom}
+              onChange={(e) => {
+                const z = Number(e.target.value);
+                setZoom(z);
+                if (z === 1) setPan({ x: 0, y: 0 });
+              }}
+              className="flex-1 accent-white"
+            />
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
