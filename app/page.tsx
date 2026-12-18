@@ -39,6 +39,12 @@ export default function DaPicHome() {
   // View Tab State
   const [searchCode, setSearchCode] = useState("");
   const [viewResult, setViewResult] = useState<string | null>(null);
+  const [viewLocalOrigUrl, setViewLocalOrigUrl] = useState<string | null>(null);
+  const [viewEditedUrl, setViewEditedUrl] = useState<string | null>(null);
+  const [viewBgRemoved, setViewBgRemoved] = useState(false);
+  const [isRemovingViewBg, setIsRemovingViewBg] = useState(false);
+  const [viewBgProgress, setViewBgProgress] = useState("");
+  const [showViewBgEditor, setShowViewBgEditor] = useState(false);
   const [viewMessage, setViewMessage] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [isDownloadingView, setIsDownloadingView] = useState(false);
@@ -121,6 +127,11 @@ export default function DaPicHome() {
     setIsSearching(true);
     setViewMessage("");
     setViewResult(null);
+    setViewLocalOrigUrl(null);
+    setViewEditedUrl(null);
+    setViewBgRemoved(false);
+    setViewBgProgress("");
+    setShowViewBgEditor(false);
 
     try {
       const response = await fetch(`/api/get-pic?code=${searchCode}`);
@@ -140,13 +151,68 @@ export default function DaPicHome() {
     }
   };
 
-  const handleDownloadViewedImage = async () => {
-    if (!viewResult) return;
-    setIsDownloadingView(true);
+  const ensureViewLocalBlob = async (): Promise<{ blob: Blob; objUrl: string } | null> => {
+    if (!viewResult) return null;
     try {
       const res = await fetch(viewResult);
       const blob = await res.blob();
-      const ext = blob.type.includes("png")
+      const objUrl = viewLocalOrigUrl || URL.createObjectURL(blob);
+      if (!viewLocalOrigUrl) setViewLocalOrigUrl(objUrl);
+      return { blob, objUrl };
+    } catch (err) {
+      console.error("[DaPic] Failed fetching view image for editing:", err);
+      setViewMessage("Could not load image for editing.");
+      return null;
+    }
+  };
+
+  const handleRemoveViewBg = async () => {
+    if (!viewResult || isRemovingViewBg) return;
+    setIsRemovingViewBg(true);
+    setViewMessage("");
+    setViewBgProgress("Loading AI model...");
+    try {
+      const local = await ensureViewLocalBlob();
+      if (!local) return;
+      const { removeBackground } = await import("@imgly/background-removal");
+      const resultBlob = await removeBackground(local.blob, {
+        progress: (key: string, current: number, total: number) => {
+          if (total > 0) {
+            const pct = Math.min(100, Math.round((current / total) * 100));
+            setViewBgProgress(key.includes("fetch") ? `Loading model ${pct}%` : `Removing BG ${pct}%`);
+          }
+        },
+      });
+      setViewEditedUrl(URL.createObjectURL(resultBlob));
+      setViewBgRemoved(true);
+    } catch (err) {
+      console.error("[DaPic] View Remove BG error:", err);
+      setViewMessage(err instanceof Error ? err.message : "Remove BG failed.");
+    } finally {
+      setIsRemovingViewBg(false);
+      setViewBgProgress("");
+    }
+  };
+
+  const handleOpenViewEditor = async () => {
+    const local = await ensureViewLocalBlob();
+    if (!local) return;
+    setShowViewBgEditor(true);
+  };
+
+  const handleRevertViewOriginal = () => {
+    setViewEditedUrl(null);
+    setViewBgRemoved(false);
+  };
+
+  const handleDownloadViewedImage = async () => {
+    const activeUrl = viewEditedUrl || viewResult;
+    if (!activeUrl) return;
+    setIsDownloadingView(true);
+    try {
+      const res = await fetch(activeUrl);
+      const blob = await res.blob();
+      const ext = viewBgRemoved || blob.type.includes("png")
         ? "png"
         : blob.type.includes("webp")
         ? "webp"
@@ -154,14 +220,14 @@ export default function DaPicHome() {
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;
-      a.download = `DaPic_${searchCode || "image"}.${ext}`;
+      a.download = `DaPic_${searchCode || "image"}${viewBgRemoved ? "_nobg" : ""}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(objUrl);
     } catch (err) {
       console.error("[DaPic] Download viewed image error:", err);
-      window.open(viewResult, "_blank", "noopener,noreferrer");
+      window.open(activeUrl, "_blank", "noopener,noreferrer");
     } finally {
       setIsDownloadingView(false);
     }
@@ -444,18 +510,85 @@ export default function DaPicHome() {
               {viewMessage && <p className="text-zinc-400 text-sm">{viewMessage}</p>}
               {viewResult && (
                 <>
-                  <div className="w-full border border-zinc-800 p-2 rounded-md bg-zinc-950 flex flex-col items-center animate-in zoom-in-95">
-                    <a href={viewResult} target="_blank" rel="noopener noreferrer" className="w-full">
-                      <img src={viewResult} alt="Result" className="w-full h-auto max-h-[500px] object-contain rounded" />
+                  <div
+                    className="w-full border border-zinc-800 p-2 rounded-md bg-zinc-950 flex flex-col items-center animate-in zoom-in-95"
+                    style={
+                      viewBgRemoved
+                        ? {
+                            backgroundImage:
+                              "linear-gradient(45deg, #1b1b24 25%, transparent 25%), linear-gradient(-45deg, #1b1b24 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #1b1b24 75%), linear-gradient(-45deg, transparent 75%, #1b1b24 75%)",
+                            backgroundSize: "18px 18px",
+                            backgroundPosition: "0 0, 0 9px, 9px -9px, -9px 0px",
+                          }
+                        : undefined
+                    }
+                  >
+                    <a
+                      href={viewEditedUrl || viewResult}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full"
+                    >
+                      <img
+                        src={viewEditedUrl || viewResult}
+                        alt="Result"
+                        className="w-full h-auto max-h-[500px] object-contain rounded"
+                      />
                     </a>
                   </div>
+
+                  {/* View Tab Remove BG + Magic Wand Tools */}
+                  <div className="w-full flex flex-wrap gap-2">
+                    {!viewBgRemoved ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleRemoveViewBg}
+                          disabled={isRemovingViewBg}
+                          className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                        >
+                          {isRemovingViewBg ? viewBgProgress || "REMOVING BG..." : "AUTO REMOVE BG"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleOpenViewEditor}
+                          disabled={isRemovingViewBg}
+                          className="py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase disabled:opacity-50"
+                        >
+                          EDIT / WAND
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleOpenViewEditor}
+                          className="flex-1 py-2 px-3 rounded-md bg-zinc-900 border border-purple-500/60 text-purple-300 hover:border-purple-400 text-xs font-bold tracking-wider uppercase"
+                        >
+                          TOUCH UP / WAND
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRevertViewOriginal}
+                          className="py-2 px-3 rounded-md bg-zinc-900 border border-zinc-700 hover:border-white text-xs text-zinc-300 font-bold uppercase"
+                        >
+                          REVERT
+                        </button>
+                      </>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={handleDownloadViewedImage}
-                    disabled={isDownloadingView}
-                    className="w-full py-2.5 rounded-md border border-zinc-700 bg-zinc-900 hover:border-white text-white text-xs font-bold tracking-wider uppercase transition-colors disabled:opacity-50"
+                    disabled={isDownloadingView || isRemovingViewBg}
+                    className="w-full py-2.5 rounded-md border border-green-500/60 bg-zinc-900 hover:bg-green-500/10 text-green-400 text-xs font-bold tracking-wider uppercase transition-colors disabled:opacity-50"
                   >
-                    {isDownloadingView ? "DOWNLOADING..." : "DOWNLOAD IMAGE"}
+                    {isDownloadingView
+                      ? "DOWNLOADING..."
+                      : viewBgRemoved
+                      ? "DOWNLOAD PNG (NO BG)"
+                      : "DOWNLOAD IMAGE"}
                   </button>
                 </>
               )}
@@ -639,6 +772,20 @@ export default function DaPicHome() {
             setPreviewUrl(editedUrl);
             setBgRemoved(true);
             setShowBgEditor(false);
+          }}
+        />
+      )}
+
+      {showViewBgEditor && viewLocalOrigUrl && (
+        <BgEditorModal
+          originalUrl={viewLocalOrigUrl}
+          cutoutUrl={viewEditedUrl || viewLocalOrigUrl}
+          originalName={`DaPic_${searchCode || "image"}.png`}
+          onClose={() => setShowViewBgEditor(false)}
+          onApply={(_editedFile, editedUrl) => {
+            setViewEditedUrl(editedUrl);
+            setViewBgRemoved(true);
+            setShowViewBgEditor(false);
           }}
         />
       )}
